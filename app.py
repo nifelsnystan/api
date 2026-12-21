@@ -1,0 +1,68 @@
+import json
+import urllib.error
+import urllib.request
+from flask import Flask, Response, jsonify, request
+
+app = Flask(__name__)
+
+ALLOWED_ORIGIN = "https://nifelsnystan.github.io"
+
+
+def _cors_headers():
+    return {
+        "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    }
+
+
+@app.route("/", methods=["GET"])
+def health():
+    return (jsonify({"ok": True}), 200, _cors_headers())
+
+
+@app.route("/ravelry-file", methods=["POST", "OPTIONS"])
+def ravelry_file_proxy():
+    if request.method == "OPTIONS":
+        return ("", 204, _cors_headers())
+
+    auth = request.headers.get("Authorization", "")
+    body = request.get_json(silent=True) or {}
+    vol_id = body.get("volId")
+    att_id = body.get("attId")
+    direct_url = (body.get("url") or "").strip()
+
+    try:
+        file_url = direct_url
+        if not file_url:
+            if not auth.startswith("Bearer ") or (not vol_id and not att_id):
+                return (jsonify({"error": "missing_params"}), 400, _cors_headers())
+            path = (
+                f"/attachments/{int(att_id)}/generate_download_link.json"
+                if att_id
+                else f"/volumes/{int(vol_id)}/generate_download_link.json"
+            )
+            req = urllib.request.Request(
+                "https://ravelry.com" + path,
+                method="POST",
+                headers={"Authorization": auth},
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                dl_data = json.loads(resp.read().decode("utf-8"))
+            file_url = (dl_data.get("download_link") or {}).get("url") or dl_data.get("url") or ""
+
+        if not file_url.startswith(("https://", "http://")):
+            return (jsonify({"error": "no_download_url"}), 404, _cors_headers())
+
+        file_req = urllib.request.Request(file_url, headers={"User-Agent": "NifelsNystan/1.0"})
+        with urllib.request.urlopen(file_req, timeout=30) as fresp:
+            data = fresp.read()
+            ctype = fresp.headers.get("Content-Type", "application/octet-stream")
+
+        headers = _cors_headers()
+        headers["Content-Type"] = ctype
+        return Response(data, status=200, headers=headers)
+    except urllib.error.HTTPError as e:
+        return (jsonify({"error": f"upstream_{e.code}"}), 502, _cors_headers())
+    except Exception:
+        return (jsonify({"error": "proxy_failed"}), 502, _cors_headers())
