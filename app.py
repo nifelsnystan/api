@@ -43,7 +43,7 @@ def ravelry_file_proxy():
                 else f"/volumes/{int(vol_id)}/generate_download_link.json"
             )
             req = urllib.request.Request(
-                "https://ravelry.com" + path,
+                "https://api.ravelry.com" + path,
                 method="POST",
                 headers={"Authorization": auth},
             )
