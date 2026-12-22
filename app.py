@@ -33,23 +33,32 @@ def ravelry_file_proxy():
     direct_url = (body.get("url") or "").strip()
 
     try:
-        file_url = direct_url
-        if not file_url:
+        file_url = direct_url        if not file_url:
             if not auth.startswith("Bearer ") or (not vol_id and not att_id):
                 return (jsonify({"error": "missing_params"}), 400, _cors_headers())
-            path = (
-                f"/attachments/{int(att_id)}/generate_download_link.json"
-                if att_id
-                else f"/volumes/{int(vol_id)}/generate_download_link.json"
-            )
-            req = urllib.request.Request(
-                "https://api.ravelry.com" + path,
-                method="POST",
+
+            vol_req = urllib.request.Request(
+                "https://api." + "ravelry.com" + f"/volumes/{int(vol_id)}.json",
                 headers={"Authorization": auth},
             )
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                dl_data = json.loads(resp.read().decode("utf-8"))
-            file_url = (dl_data.get("download_link") or {}).get("url") or dl_data.get("url") or ""
+            with urllib.request.urlopen(vol_req, timeout=20) as resp:
+                vol = (json.loads(resp.read().decode("utf-8"))).get("volume") or {}
+
+            atts = vol.get("attachments") or []
+            if att_id:
+                match = next((a for a in atts if str(a.get("id")) == str(att_id)), {})
+                file_url = match.get("download_url") or match.get("pdf_url") or match.get("url") or ""
+            if not file_url and atts:
+                file_url = atts[0].get("download_url") or atts[0].get("pdf_url") or atts[0].get("url") or ""
+            if not file_url:
+                file_url = vol.get("pdf_url") or vol.get("download_url") or ""
+            if not file_url:
+                return (
+                    jsonify({"error": "no_url_in_volume", "keys": sorted(vol.keys())}),
+                    404,
+                    _cors_headers(),
+                )
+
 
         if not file_url.startswith(("https://", "http://")):
             return (jsonify({"error": "no_download_url"}), 404, _cors_headers())
