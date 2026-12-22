@@ -68,10 +68,20 @@ def ravelry_file_proxy():
         if not file_url.startswith(("https://", "http://")):
             return (jsonify({"error": "no_download_url"}), 404, _cors_headers())
 
-        file_req = urllib.request.Request(file_url, headers={"User-Agent": "NifelsNystan/1.0"})
+        file_req = urllib.request.Request(
+            file_url,
+            headers={"User-Agent": "NifelsNystan/1.0", "Authorization": auth},
+        )
         with urllib.request.urlopen(file_req, timeout=30) as fresp:
             data = fresp.read()
             ctype = fresp.headers.get("Content-Type", "application/octet-stream")
+        if "pdf" in file_url.lower() and not data.startswith(b"%PDF"):
+            return (
+                jsonify({"error": "not_a_pdf", "ctype": ctype, "url": file_url[:120]}),
+                502,
+                _cors_headers(),
+            )
+
 
         headers = _cors_headers()
         headers["Content-Type"] = ctype
