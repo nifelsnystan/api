@@ -33,7 +33,8 @@ def ravelry_file_proxy():
     direct_url = (body.get("url") or "").strip()
 
     try:
-        file_url = direct_url        if not file_url:
+        file_url = direct_url        
+        if not file_url:
             if not auth.startswith("Bearer ") or (not vol_id and not att_id):
                 return (jsonify({"error": "missing_params"}), 400, _cors_headers())
 
