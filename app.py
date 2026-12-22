@@ -49,7 +49,7 @@ def ravelry_file_proxy():
             def _pick_url(a):
                 dl = a.get("download_location")
                 dl_url = dl.get("url") if isinstance(dl, dict) else (dl if isinstance(dl, str) else "")
-                return a.get("download_url") or a.get("pdf_url") or dl_url or a.get("url") or ""
+                return a.get("ravelry_download_url") or a.get("download_url") or a.get("pdf_url") or dl_url or a.get("url") or ""
 
             if att_id:
                 match = next((a for a in atts if str(a.get("id")) == str(att_id)), {})
