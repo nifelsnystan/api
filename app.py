@@ -75,9 +75,14 @@ def ravelry_file_proxy():
         with urllib.request.urlopen(file_req, timeout=30) as fresp:
             data = fresp.read()
             ctype = fresp.headers.get("Content-Type", "application/octet-stream")
-        if "pdf" in file_url.lower() and not data.startswith(b"%PDF"):
+        if not direct_url and not data.startswith(b"%PDF"):
             return (
-                jsonify({"error": "not_a_pdf", "ctype": ctype, "url": file_url[:120]}),
+                jsonify({
+                    "error": "not_a_pdf",
+                    "ctype": ctype,
+                    "start_url": file_url[:140],
+                    "final_url": fresp.geturl()[:140],
+                }),
                 502,
                 _cors_headers(),
             )
