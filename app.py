@@ -33,7 +33,7 @@ def ravelry_file_proxy():
     direct_url = (body.get("url") or "").strip()
 
     try:
-        file_url = direct_url        
+        file_url = direct_url
         if not file_url:
             if not auth.startswith("Bearer ") or (not vol_id and not att_id):
                 return (jsonify({"error": "missing_params"}), 400, _cors_headers())
@@ -44,15 +44,55 @@ def ravelry_file_proxy():
             )
             with urllib.request.urlopen(vol_req, timeout=20) as resp:
                 vol = (json.loads(resp.read().decode("utf-8"))).get("volume") or {}
-                
+
+            if att_id:
+                for dl_path in (
+                    f"/product_attachments/{int(att_id)}/generate_download_link.json",
+                    f"/volumes/{int(vol_id)}/generate_download_link.json",
+                ):
+                    try:
+                        dl_req = urllib.request.Request(
+                            "https://api." + "ravelry.com" + dl_path,
+                            data=b"{}",
+                            method="POST",
+                            headers={
+                                "Authorization": auth,
+                                "Content-Type": "application/json",
+                            },
+                        )
+                        with urllib.request.urlopen(dl_req, timeout=20) as dl_resp:
+                            dl_json = json.loads(dl_resp.read().decode("utf-8"))
+                        cand = (
+                            (dl_json.get("download_link") or {}).get("url")
+                            or dl_json.get("download_url")
+                            or dl_json.get("url")
+                            or ""
+                        )
+                        if cand:
+                            file_url = cand
+                            break
+                    except urllib.error.HTTPError:
+                        pass
+
             atts = vol.get("volume_attachments") or vol.get("attachments") or []
+
             def _pick_url(a):
                 dl = a.get("download_location")
                 dl_url = dl.get("url") if isinstance(dl, dict) else (dl if isinstance(dl, str) else "")
-                return a.get("ravelry_download_url") or a.get("download_url") or a.get("pdf_url") or dl_url or a.get("url") or ""
+                return (
+                    a.get("ravelry_download_url")
+                    or a.get("download_url")
+                    or a.get("pdf_url")
+                    or dl_url
+                    or a.get("url")
+                    or ""
+                )
 
-            if att_id:
-                match = next((a for a in atts if str(a.get("id")) == str(att_id)), {})
+            if not file_url and att_id:
+                match = next(
+                    (a for a in atts if str(a.get("product_attachment_id") or a.get("id")) == str(att_id)),
+                    {},
+                )
                 file_url = _pick_url(match)
             if not file_url and atts:
                 file_url = _pick_url(atts[0])
@@ -86,7 +126,6 @@ def ravelry_file_proxy():
                 502,
                 _cors_headers(),
             )
-
 
         headers = _cors_headers()
         headers["Content-Type"] = ctype
