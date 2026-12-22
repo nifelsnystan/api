@@ -44,23 +44,27 @@ def ravelry_file_proxy():
             )
             with urllib.request.urlopen(vol_req, timeout=20) as resp:
                 vol = (json.loads(resp.read().decode("utf-8"))).get("volume") or {}
+                
+            atts = vol.get("volume_attachments") or vol.get("attachments") or []
+            def _pick_url(a):
+                dl = a.get("download_location")
+                dl_url = dl.get("url") if isinstance(dl, dict) else (dl if isinstance(dl, str) else "")
+                return a.get("download_url") or a.get("pdf_url") or dl_url or a.get("url") or ""
 
-            atts = vol.get("attachments") or []
             if att_id:
                 match = next((a for a in atts if str(a.get("id")) == str(att_id)), {})
-                file_url = match.get("download_url") or match.get("pdf_url") or match.get("url") or ""
+                file_url = _pick_url(match)
             if not file_url and atts:
-                file_url = atts[0].get("download_url") or atts[0].get("pdf_url") or atts[0].get("url") or ""
+                file_url = _pick_url(atts[0])
             if not file_url:
                 file_url = vol.get("pdf_url") or vol.get("download_url") or ""
             if not file_url:
+                att_keys = sorted(atts[0].keys()) if atts and isinstance(atts[0], dict) else []
                 return (
-                    jsonify({"error": "no_url_in_volume", "keys": sorted(vol.keys())}),
+                    jsonify({"error": "no_url_in_volume", "att_keys": att_keys}),
                     404,
                     _cors_headers(),
                 )
-
-
         if not file_url.startswith(("https://", "http://")):
             return (jsonify({"error": "no_download_url"}), 404, _cors_headers())
 
