@@ -1,3 +1,4 @@
+# === Importer start ===
 import base64
 import ipaddress
 import json
@@ -7,7 +8,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from flask import Flask, Response, jsonify, request
+# === Importer slut ===
 
+# === Inställningar start ===
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
 
@@ -24,8 +27,10 @@ REDIRECT_URIS = {
 TOKEN_URL = "https://auth.ravelry.com/oauth2/token"
 API = "https://api.ravelry.com"
 MAX_FILE = 40 * 1024 * 1024
+# === Inställningar slut ===
 
 
+# === Hjälpfunktioner start ===
 def _cors_headers():
     origin = request.headers.get("Origin", "")
     headers = {
@@ -115,13 +120,17 @@ def _api_json(path, auth, data=None):
     req = urllib.request.Request(API + path, data=data, headers=headers)
     with _opener.open(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
+# === Hjälpfunktioner slut ===
 
 
+# === Hälsokontroll start ===
 @app.route("/", methods=["GET"])
 def health():
     return (jsonify({"ok": True}), 200, _cors_headers())
+# === Hälsokontroll slut ===
 
 
+# === Inloggning och token start ===
 @app.route("/ravelry-token", methods=["POST", "OPTIONS"])
 def ravelry_token():
     if request.method == "OPTIONS":
@@ -173,8 +182,10 @@ def ravelry_token():
         return _error(f"upstream_{e.code}", 502)
     except Exception:
         return _error("token_failed", 502)
+# === Inloggning och token slut ===
 
 
+# === Filproxy start ===
 @app.route("/ravelry-file", methods=["POST", "OPTIONS"])
 def ravelry_file_proxy():
     if request.method == "OPTIONS":
@@ -259,3 +270,4 @@ def ravelry_file_proxy():
         return _error(f"upstream_{e.code}", 502)
     except Exception:
         return _error("proxy_failed", 502)
+# === Filproxy slut ===
