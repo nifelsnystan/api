@@ -50,8 +50,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirect)
 
 
+RAVELRY_DOMAINS = ("ravelry.com", "ravelrycache.com")  # PDF:erna ligger på pdf.ravelrycache.com
+
+
 def _is_ravelry(host):
-    return host == "ravelry.com" or host.endswith(".ravelry.com")
+    return any(host == d or host.endswith("." + d) for d in RAVELRY_DOMAINS)
 
 
 def _is_public(host):
@@ -81,7 +84,7 @@ def _check_url(url, must_be_ravelry):
 
 
 def _download(url, auth):
-    """Startadressen måste ligga på ravelry.com. Omdirigeringar får gå vidare
+    """Startadressen måste ligga på en av RAVELRY_DOMAINS. Omdirigeringar får gå vidare
     till publika https-värdar, men token skickas bara till api.ravelry.com."""
     for hop in range(5):
         host = _check_url(url, must_be_ravelry=(hop == 0))
