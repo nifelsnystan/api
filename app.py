@@ -1,24 +1,173 @@
+import base64
+import ipaddress
 import json
+import os
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from flask import Flask, Response, jsonify, request
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
 
-ALLOWED_ORIGIN = "https://nifelsnystan.github.io"
+ALLOWED_ORIGINS = {
+    "https://nifelsnystan.github.io",
+    "https://localhost",       # Android-appen (Capacitor)
+    "capacitor://localhost",   # iOS (Capacitor)
+}
+REDIRECT_URIS = {
+    "https://nifelsnystan.github.io/app/",
+    "nifelsnystan://oauth-callback",
+    "https://localhost/oauth-callback",
+}
+TOKEN_URL = "https://auth.ravelry.com/oauth2/token"
+API = "https://api.ravelry.com"
+MAX_FILE = 40 * 1024 * 1024
 
 
 def _cors_headers():
-    return {
-        "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+    origin = request.headers.get("Origin", "")
+    headers = {
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Vary": "Origin",
     }
+    if origin in ALLOWED_ORIGINS:
+        headers["Access-Control-Allow-Origin"] = origin
+    return headers
+
+
+def _error(code, status):
+    return (jsonify({"error": code}), status, _cors_headers())
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def _is_ravelry(host):
+    return host == "ravelry.com" or host.endswith(".ravelry.com")
+
+
+def _is_public(host):
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    return bool(infos) and all(ipaddress.ip_address(i[4][0]).is_global for i in infos)
+
+
+def _check_url(url, must_be_ravelry):
+    try:
+        p = urllib.parse.urlsplit(url)
+        host = (p.hostname or "").lower()
+        port = p.port
+    except ValueError:
+        return None
+    ok = p.scheme == "https" and port in (None, 443) and not p.username and host
+    if ok and must_be_ravelry:
+        ok = _is_ravelry(host)
+    if ok:
+        ok = _is_public(host)
+    if not ok:
+        app.logger.warning("Nekad adress, värd: %s", host)
+        return None
+    return host
+
+
+def _download(url, auth):
+    """Startadressen måste ligga på ravelry.com. Omdirigeringar får gå vidare
+    till publika https-värdar, men token skickas bara till api.ravelry.com."""
+    for hop in range(5):
+        host = _check_url(url, must_be_ravelry=(hop == 0))
+        if not host:
+            return None, None, "host_not_allowed"
+        headers = {"User-Agent": "NifelsNystan/1.0"}
+        if host == "api.ravelry.com":
+            headers["Authorization"] = auth
+        try:
+            with _opener.open(urllib.request.Request(url, headers=headers), timeout=30) as resp:
+                data = resp.read(MAX_FILE + 1)
+                if len(data) > MAX_FILE:
+                    return None, None, "too_large"
+                return data, resp.headers.get("Content-Type", "application/octet-stream"), None
+        except urllib.error.HTTPError as e:
+            location = e.headers.get("Location")
+            if e.code in (301, 302, 303, 307, 308) and location:
+                url = urllib.parse.urljoin(url, location)
+                continue
+            raise
+    return None, None, "too_many_redirects"
+
+
+def _api_json(path, auth, data=None):
+    headers = {"Authorization": auth}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(API + path, data=data, headers=headers)
+    with _opener.open(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 @app.route("/", methods=["GET"])
 def health():
     return (jsonify({"ok": True}), 200, _cors_headers())
+
+
+@app.route("/ravelry-token", methods=["POST", "OPTIONS"])
+def ravelry_token():
+    if request.method == "OPTIONS":
+        return ("", 204, _cors_headers())
+    if request.headers.get("Origin") not in ALLOWED_ORIGINS:
+        return _error("origin_not_allowed", 403)
+
+    client_id = os.environ.get("RAVELRY_CLIENT_ID")
+    secret = os.environ.get("RAVELRY_CLIENT_SECRET")
+    if not client_id or not secret:
+        return _error("not_configured", 503)
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("missing_params", 400)
+    grant = body.get("grant_type")
+    if grant == "authorization_code":
+        fields = ("code", "code_verifier", "redirect_uri")
+    elif grant == "refresh_token":
+        fields = ("refresh_token",)
+    else:
+        return _error("bad_grant", 400)
+    if not all(isinstance(body.get(f), str) and body[f] for f in fields):
+        return _error("missing_params", 400)
+    form = {f: body[f] for f in fields}
+    if "redirect_uri" in form and form["redirect_uri"] not in REDIRECT_URIS:
+        return _error("bad_redirect_uri", 400)
+    form["grant_type"] = grant
+    form["client_id"] = client_id
+
+    basic = base64.b64encode(f"{client_id}:{secret}".encode()).decode()
+    req = urllib.request.Request(
+        TOKEN_URL,
+        data=urllib.parse.urlencode(form).encode(),
+        headers={
+            "Authorization": "Basic " + basic,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "NifelsNystan/1.0",
+        },
+    )
+    try:
+        with _opener.open(req, timeout=20) as resp:
+            headers = _cors_headers()
+            headers["Cache-Control"] = "no-store"
+            return Response(resp.read(), status=200, headers=headers, mimetype="application/json")
+    except urllib.error.HTTPError as e:
+        return _error(f"upstream_{e.code}", 502)
+    except Exception:
+        return _error("token_failed", 502)
 
 
 @app.route("/ravelry-file", methods=["POST", "OPTIONS"])
@@ -27,23 +176,22 @@ def ravelry_file_proxy():
         return ("", 204, _cors_headers())
 
     auth = request.headers.get("Authorization", "")
-    body = request.get_json(silent=True) or {}
+    if not auth.startswith("Bearer ") or len(auth) < 20:
+        return _error("login_required", 401)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return _error("missing_params", 400)
     vol_id = body.get("volId")
     att_id = body.get("attId")
-    direct_url = (body.get("url") or "").strip()
+    direct_url = str(body.get("url") or "").strip()
 
     try:
         file_url = direct_url
         if not file_url:
-            if not auth.startswith("Bearer ") or (not vol_id and not att_id):
-                return (jsonify({"error": "missing_params"}), 400, _cors_headers())
+            if not vol_id:
+                return _error("missing_params", 400)
 
-            vol_req = urllib.request.Request(
-                "https://api." + "ravelry.com" + f"/volumes/{int(vol_id)}.json",
-                headers={"Authorization": auth},
-            )
-            with urllib.request.urlopen(vol_req, timeout=20) as resp:
-                vol = (json.loads(resp.read().decode("utf-8"))).get("volume") or {}
+            vol = _api_json(f"/volumes/{int(vol_id)}.json", auth).get("volume") or {}
 
             if att_id:
                 for dl_path in (
@@ -51,17 +199,7 @@ def ravelry_file_proxy():
                     f"/volumes/{int(vol_id)}/generate_download_link.json",
                 ):
                     try:
-                        dl_req = urllib.request.Request(
-                            "https://api." + "ravelry.com" + dl_path,
-                            data=b"{}",
-                            method="POST",
-                            headers={
-                                "Authorization": auth,
-                                "Content-Type": "application/json",
-                            },
-                        )
-                        with urllib.request.urlopen(dl_req, timeout=20) as dl_resp:
-                            dl_json = json.loads(dl_resp.read().decode("utf-8"))
+                        dl_json = _api_json(dl_path, auth, data=b"{}")
                         cand = (
                             (dl_json.get("download_link") or {}).get("url")
                             or dl_json.get("download_url")
@@ -99,38 +237,20 @@ def ravelry_file_proxy():
             if not file_url:
                 file_url = vol.get("pdf_url") or vol.get("download_url") or ""
             if not file_url:
-                att_keys = sorted(atts[0].keys()) if atts and isinstance(atts[0], dict) else []
-                return (
-                    jsonify({"error": "no_url_in_volume", "att_keys": att_keys}),
-                    404,
-                    _cors_headers(),
-                )
-        if not file_url.startswith(("https://", "http://")):
-            return (jsonify({"error": "no_download_url"}), 404, _cors_headers())
+                return _error("no_url_in_volume", 404)
 
-        file_req = urllib.request.Request(
-            file_url,
-            headers={"User-Agent": "NifelsNystan/1.0", "Authorization": auth},
-        )
-        with urllib.request.urlopen(file_req, timeout=30) as fresp:
-            data = fresp.read()
-            ctype = fresp.headers.get("Content-Type", "application/octet-stream")
+        data, ctype, problem = _download(file_url, auth)
+        if problem:
+            return _error(problem, 413 if problem == "too_large" else 403)
         if not direct_url and not data.startswith(b"%PDF"):
-            return (
-                jsonify({
-                    "error": "not_a_pdf",
-                    "ctype": ctype,
-                    "start_url": file_url[:140],
-                    "final_url": fresp.geturl()[:140],
-                }),
-                502,
-                _cors_headers(),
-            )
+            return _error("not_a_pdf", 502)
 
         headers = _cors_headers()
         headers["Content-Type"] = ctype
+        headers["X-Content-Type-Options"] = "nosniff"
+        headers["Content-Disposition"] = "attachment"
         return Response(data, status=200, headers=headers)
     except urllib.error.HTTPError as e:
-        return (jsonify({"error": f"upstream_{e.code}"}), 502, _cors_headers())
+        return _error(f"upstream_{e.code}", 502)
     except Exception:
-        return (jsonify({"error": "proxy_failed"}), 502, _cors_headers())
+        return _error("proxy_failed", 502)
