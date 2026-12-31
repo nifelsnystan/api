@@ -126,7 +126,9 @@ def health():
 def ravelry_token():
     if request.method == "OPTIONS":
         return ("", 204, _cors_headers())
-    if request.headers.get("Origin") not in ALLOWED_ORIGINS:
+    # Android-appens egna HTTP-anrop saknar Origin. Webbsidor skickar alltid med den.
+    origin = request.headers.get("Origin")
+    if origin is not None and origin not in ALLOWED_ORIGINS:
         return _error("origin_not_allowed", 403)
 
     client_id = os.environ.get("RAVELRY_CLIENT_ID")
